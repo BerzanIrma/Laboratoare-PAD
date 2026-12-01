@@ -5,12 +5,14 @@ using Consul;
 namespace HotelApi;
 
 // La pornire: instanta se inregistreaza in Consul. La oprire: se scoate singura.
+// In cloud (SERVICE_ADDRESS setat) grupul se inregistreaza dupa numele aplicatiei, nu dupa IP.
 public class ConsulRegistration : IHostedService
 {
     private readonly IConfiguration _config;
     private readonly ILogger<ConsulRegistration> _logger;
     private ConsulClient? _client;
     private string _serviceId = "";
+    private bool _keepOnStop;
 
     public ConsulRegistration(IConfiguration config, ILogger<ConsulRegistration> logger)
     {
@@ -20,7 +22,7 @@ public class ConsulRegistration : IHostedService
 
     public async Task StartAsync(CancellationToken ct)
     {
-        // variabila de mediu CONSUL=http://consul:8500 (din docker-compose / Kubernetes)
+        // variabila de mediu CONSUL=http://consul:8500 (din docker-compose / Kubernetes / Azure)
         var consulUrl = _config["CONSUL"];
         if (string.IsNullOrEmpty(consulUrl))
         {
@@ -30,18 +32,26 @@ public class ConsulRegistration : IHostedService
 
         _client = new ConsulClient(c => c.Address = new Uri(consulUrl));
 
-        var ip = GetLocalIp();
-        _serviceId = $"hotel-api-{Environment.MachineName}";   // unic pentru fiecare container
+        // Local / Kubernetes: IP-ul containerului. Cloud: numele aplicatiei (ex. api-a).
+        var serviceAddress = _config["SERVICE_ADDRESS"];
+        var cloudMode = !string.IsNullOrEmpty(serviceAddress);
+
+        var address = cloudMode ? serviceAddress! : GetLocalIp();
+        var port = int.TryParse(_config["SERVICE_PORT"], out var p) ? p : 8080;
+
+        // In cloud toate copiile unui grup au acelasi ID, deci nu apar dubluri in Consul
+        _serviceId = cloudMode ? $"hotel-api-{serviceAddress}" : $"hotel-api-{Environment.MachineName}";
+        _keepOnStop = cloudMode;
 
         var registration = new AgentServiceRegistration
         {
             ID = _serviceId,
             Name = "hotel-api",          // numele dupa care Gateway-ul cauta instantele
-            Address = ip,
-            Port = 8080,
+            Address = address,
+            Port = port,
             Check = new AgentServiceCheck
             {
-                HTTP = $"http://{ip}:8080/health",
+                HTTP = $"http://{address}:{port}/health",
                 Interval = TimeSpan.FromSeconds(5),
                 Timeout = TimeSpan.FromSeconds(2),
                 DeregisterCriticalServiceAfter = TimeSpan.FromMinutes(1)
@@ -54,7 +64,7 @@ public class ConsulRegistration : IHostedService
             try
             {
                 await _client.Agent.ServiceRegister(registration, ct);
-                _logger.LogInformation("Inregistrat in Consul: {Id} la {Ip}:8080", _serviceId, ip);
+                _logger.LogInformation("Inregistrat in Consul: {Id} la {Address}:{Port}", _serviceId, address, port);
                 return;
             }
             catch (HttpRequestException)
@@ -68,7 +78,8 @@ public class ConsulRegistration : IHostedService
 
     public async Task StopAsync(CancellationToken ct)
     {
-        if (_client == null) return;
+        // In cloud nu scoatem grupul: celelalte copii ale lui inca ruleaza
+        if (_client == null || _keepOnStop) return;
         try
         {
             await _client.Agent.ServiceDeregister(_serviceId, ct);
