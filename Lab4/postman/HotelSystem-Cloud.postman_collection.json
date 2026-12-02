@@ -7,11 +7,11 @@
   "variable": [
     {
       "key": "gatewayUrl",
-      "value": "http://GATEWAY_IP:5001"
+      "value": "https://gateway.kindplant-cbb450f1.polandcentral.azurecontainerapps.io"
     },
     {
       "key": "apiUrl",
-      "value": "http://API_IP:8080"
+      "value": "https://api-a.kindplant-cbb450f1.polandcentral.azurecontainerapps.io"
     },
     {
       "key": "hotelId",
