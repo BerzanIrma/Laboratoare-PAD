@@ -32,7 +32,7 @@ public class Hotel
     public int TotalRooms { get; set; }
 
     [BsonElement("PricePerNight")]
-    [Range(typeof(decimal), "0.01", "999999999")]
+    [Range(typeof(decimal), "0.01", "999999999", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)]
     public decimal PricePerNight { get; set; }
 
     [BsonElement("UpdatedAt")]
