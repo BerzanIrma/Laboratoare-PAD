@@ -1,0 +1,87 @@
+# CI/CD pentru Lab 4 (sistemul de rezervari hoteliere)
+# CI: la fiecare push sau pull request cu modificari in Lab4/, ruleaza testele unitare si de integrare.
+# CD: daca testele trec si suntem pe main, construieste imaginile Docker, le urca in Azure Container
+#     Registry si actualizeaza aplicatiile din Azure Container Apps.
+
+name: Lab4 CI/CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Lab4/**"
+      - ".github/workflows/lab4.yml"
+  pull_request:
+    paths:
+      - "Lab4/**"
+  workflow_dispatch:   # buton "Run workflow" in tab-ul Actions
+
+env:
+  ACR: padlab4nicoleta            # registry-ul de imagini din Azure
+  RESOURCE_GROUP: pad-lab4        # grupul de resurse cu aplicatiile
+
+jobs:
+  test:
+    name: Build si teste
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descarca codul
+        uses: actions/checkout@v4
+
+      - name: Instaleaza .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Teste unitare
+        run: dotnet test Lab4/tests/HotelApi.UnitTests
+
+      # Testcontainers porneste MongoDB si Redis in Docker, care exista deja pe masina GitHub
+      - name: Teste de integrare
+        run: dotnet test Lab4/tests/HotelApi.IntegrationTests
+
+      - name: Build serverul MCP si Gateway
+        run: |
+          dotnet build Lab4/HotelMcp
+          dotnet build Lab4/Gateway/Gateway
+
+  deploy:
+    name: Publicare in Azure
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descarca codul
+        uses: actions/checkout@v4
+
+      - name: Conectare la Azure
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Conectare la registry
+        run: az acr login -n "$ACR"
+
+      # Fiecare versiune primeste ca tag primele 7 caractere din commit (ex. 3f9a2c1)
+      - name: Construieste si urca imaginile
+        run: |
+          TAG="${GITHUB_SHA::7}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          REG="$ACR.azurecr.io"
+          docker build -t "$REG/hotel-api:$TAG" Lab4/HotelApi
+          docker build -t "$REG/gateway:$TAG" Lab4/Gateway/Gateway
+          docker build -t "$REG/sync:$TAG" Lab4/SyncService/SyncService
+          docker push "$REG/hotel-api:$TAG"
+          docker push "$REG/gateway:$TAG"
+          docker push "$REG/sync:$TAG"
+
+      - name: Actualizeaza aplicatiile din Azure
+        run: |
+          az extension add --name containerapp --upgrade --yes --only-show-errors
+          REG="$ACR.azurecr.io"
+          for app in api-a api-b; do
+            az containerapp update -g "$RESOURCE_GROUP" -n "$app" --image "$REG/hotel-api:$TAG" -o none
+          done
+          az containerapp update -g "$RESOURCE_GROUP" -n gateway --image "$REG/gateway:$TAG" -o none
+          az containerapp update -g "$RESOURCE_GROUP" -n sync --image "$REG/sync:$TAG" -o none
+          echo "Aplicatiile ruleaza acum versiunea $TAG"
